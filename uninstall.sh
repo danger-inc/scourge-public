@@ -3,6 +3,7 @@
 set -euo pipefail
 rm -rf "$HOME/.local/share/scourge"
 rm -f  "$HOME/.local/bin/scourge" "$HOME/.local/bin/scourge-pdf"
+rm -f  "$HOME/.local/share/mime/packages/scourge.xml"
 rm -f  "$HOME/.local/share/applications/scourge.desktop" "$HOME/.local/share/applications/scourge-pdf.desktop"
 rm -f  "$HOME/.local/share/icons/hicolor/scalable/apps/scourge.svg" \
        "$HOME/.local/share/icons/hicolor/scalable/apps/scourge-symbolic.svg"

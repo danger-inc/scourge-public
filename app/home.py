@@ -57,6 +57,7 @@ ACTIONS = [
     ("templates", "󰋩", "Meme-Vorlagen", "Eigene Bilder für Memes sammeln und mit einem Klick im Editor öffnen", False),
     ("studio", "󰏘", "Verlauf & ASCII", "Ästhetische Farbverläufe als PNG/JPG – und Bilder als ASCII-Kunst", False),
     ("compress", "\U000F0044", "Bilder komprimieren", "Viele Bilder auf einmal kleiner: Qualität, Zielgröße, WebP/AVIF", False),
+    ("cv", "\U000F05D2", "Lebenslauf", "Abschnitte ausfüllen, Foto dazu – scourge setzt daraus eine fertige PDF", False),
     ("convert", "󰈙", "Dokumente umwandeln", "PDFs zusammenfügen, Seiten teilen/drehen, PDF ⇄ Bild ⇄ Text ⇄ Word", False),
 ]
 
@@ -138,7 +139,7 @@ class HomePage(Gtk.ScrolledWindow):
                               "Dateien lassen sich auch einfach hierher ziehen.")
         fl = flow()
         cbs = {"open": tab.on_open_player, "file": tab.on_open_check, "record": tab.open_recorder, "cut": self.pick_video, "meme": self.pick_meme,
-               "templates": self.open_templates, "studio": self.open_studio, "compress": self.open_compress, "convert": self.open_convert}
+               "templates": self.open_templates, "studio": self.open_studio, "compress": self.open_compress, "convert": self.open_convert, "cv": self.open_cv}
         for key, icon, name, desc, primary in ACTIONS:
             fl.append(self.mk(icon, name, desc, cbs[key], primary))
         box.append(fl)
@@ -346,6 +347,10 @@ class HomePage(Gtk.ScrolledWindow):
         from memetpl import TemplatePage
         self.tab.open_page("tool-templates", lambda: TemplatePage(self.tab))
 
+    def open_cv(self):
+        from cv import CvPage
+        self.tab.open_page("tool-cv", lambda: CvPage(self.tab))
+
     def open_compress(self):
         from compress import CompressPage
         self.tab.open_page("tool-compress", lambda: CompressPage(self.tab))
@@ -379,26 +384,11 @@ class HomePage(Gtk.ScrolledWindow):
         dlg.open(self.tab.win, None, cb)
 
     def pick_video(self):
-        """Ein oder mehrere Videos/Musikdateien: alle landen hintereinander in der Zeitleiste."""
-        f = Gtk.FileFilter(name="Videos und Musik")
-        f.add_mime_type("video/*")
-        f.add_mime_type("audio/*")
-        filters = Gio.ListStore.new(Gtk.FileFilter)
-        filters.append(f)
-        dlg = Gtk.FileDialog(title="Videos zum Schneiden", filters=filters)
-
-        def cb(d, res):
-            try:
-                files = d.open_multiple_finish(res)
-            except GLib.Error:
-                return
-            paths = [files.get_item(i).get_path() for i in range(files.get_n_items())]
-            paths = [p for p in paths if p]
-            if paths:
-                pg = self.tab.open_cutter(paths[0])
-                if len(paths) > 1:
-                    pg.add_clips(paths[1:])
-        dlg.open_multiple(self.tab.win, None, cb)
+        """Video schneiden: öffnet ein leeres Projekt (Medien, Format, frühere Projekte wählt man dort)."""
+        pg = self.tab.pages.get("cutter")
+        if pg is not None and pg.items:                 # laufendes Projekt nicht wegwerfen: einfach zeigen
+            return self.tab.open_page("cutter", lambda: pg)
+        self.tab.open_cutter(None)
 
     def pick_meme(self):
         def go(path):

@@ -104,7 +104,8 @@ class RecorderPage(Gtk.ScrolledWindow):
             i = p.get(key)
             if isinstance(i, int) and 0 <= i < len(btns):
                 btns[i].set_active(True)
-        for key, btn in (("hide", self.hide_btn), ("cam", self.cam_btn), ("halo", self.halo_btn), ("open", self.open_btn)):
+        for key, btn in (("hide", self.hide_btn), ("cam", self.cam_btn), ("halo", self.halo_btn), ("open", self.open_btn),
+                         ("append", self.append_btn)):
             if key in p and btn.get_sensitive():
                 btn.set_active(bool(p[key]))
         for key, dd, options in (("count", self.count_dd, COUNTDOWNS), ("stop", self.stop_dd, STOP_AFTER)):
@@ -119,7 +120,7 @@ class RecorderPage(Gtk.ScrolledWindow):
     def save_prefs(self):
         p = {"area": self.choice(self.area), "audio": self.choice(self.audio), "fps": self.choice(self.quality),
              "hide": self.hide_btn.get_active(), "cam": self.cam_btn.get_active(), "halo": self.halo_btn.get_active(),
-             "open": self.open_btn.get_active(), "count": COUNTDOWNS[self.count_dd.get_selected()][1],
+             "open": self.open_btn.get_active(), "append": self.append_btn.get_active(), "count": COUNTDOWNS[self.count_dd.get_selected()][1],
              "stop": STOP_AFTER[self.stop_dd.get_selected()][1], "mic": self.mic_name()}
         try:
             os.makedirs(os.path.dirname(PREFS), exist_ok=True)
@@ -189,8 +190,12 @@ class RecorderPage(Gtk.ScrolledWindow):
         self.halo_btn = Gtk.ToggleButton(label="󰆿  Maus hervorheben", tooltip_text="Gelber Ring um den Mauszeiger")
         self.open_btn = Gtk.ToggleButton(label="󰆐  Danach im Schnitt öffnen", active=True,
                                          tooltip_text="Aus: die Aufnahme wird nur gespeichert")
+        self.append_btn = Gtk.ToggleButton(label="󰐕  An offenes Projekt anhängen", active=False,
+                                           tooltip_text="Läuft schon ein Schnitt, kommt die Aufnahme hinten dran "
+                                                        "(statt ein neues Projekt zu beginnen)")
         opts2 = Gtk.Box(spacing=6)
-        for b, row in ((self.hide_btn, opts), (self.open_btn, opts), (self.cam_btn, opts2), (self.halo_btn, opts2)):
+        for b, row in ((self.hide_btn, opts), (self.open_btn, opts), (self.cam_btn, opts2), (self.halo_btn, opts2),
+                       (self.append_btn, opts2)):
             b.add_css_class("pb"); b.add_css_class("small")
             row.append(b)
         if not rx.cam_devices():
@@ -525,12 +530,27 @@ class RecorderPage(Gtk.ScrolledWindow):
             desktop_note(f"Aufnahme gespeichert: {os.path.basename(self.out)}")
             self.refresh_recent()
             if self.open_btn.get_active():
-                GLib.idle_add(lambda out=self.out: (self.tab.open_cutter(out), False)[-1])
+                GLib.idle_add(lambda out=self.out: (self.to_cutter(out), False)[-1])
         else:
             last = (err or "").strip().splitlines()
             self.tab.notify("Aufnahme fehlgeschlagen: " + (last[-1][:90] if last else f"Code {code}"))
             self.refresh_recent()
         return False
+
+    def to_cutter(self, out):
+        """Aufnahme in den Schnitt: an ein offenes Projekt anhängen (wenn gewünscht), sonst neues Projekt."""
+        if self.append_btn.get_active():
+            app = self.tab.app_main
+            for tab in app.tabs():
+                pg = getattr(tab, "pages", {}).get("cutter")
+                if pg is not None and pg.sources:
+                    app.notebook.set_current_page(app.notebook.page_num(tab))
+                    tab.open_page("cutter", lambda: pg, _go=True)
+                    pg.add_clips([out])
+                    pg.seek(pg.dur)
+                    tab.notify("Aufnahme hinten an den Schnitt angehängt.")
+                    return
+        self.tab.open_cutter(out)
 
     def pause(self):
         pass

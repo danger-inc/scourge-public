@@ -89,6 +89,25 @@ are real pdf annotations and remain editable in other pdf programs. scourge itse
 drag to reorder, insert or append pdfs, extract, split); a saved signature you place with one click; fill in forms
 (text, check boxes, lists); real redaction (marked areas become part of a flattened page, the text underneath is gone);
 password protection; ocr for scans (needs `tesseract`). every page change can be undone with ctrl+z.
+* **video editor** ("cut video"): multi-track timeline in the spirit of davinci resolve and capcut.
+  * **editing:** split, trim, ripple delete ("remove") vs. leave a gap ("delete"), markers, groups, a visible history
+(click to go back), j/k/l shuttle, frame-exact keyboard nudging. `?` shows all shortcuts.
+  * **layers:** picture-in-picture, stickers (transparent png), photos, position/scale/rotation/opacity/crop per clip,
+keyframes with smooth easing, ken-burns zoom with one click.
+  * **time:** speed 0.1×–10×, speed ramps, reverse, freeze frame, smooth slow motion (interpolated frames) and real motion
+blur – rendered in the background on all cores.
+  * **transitions:** soft dissolve, dip to black, white flash, blur, zoom-through and whip pan, plus fades – audio
+crossfades along.
+  * **sound:** noise and wind/hum removal, "same loudness" per clip, loudness targets (social −14 lufs, film −23),
+ducking (music drops while someone speaks), beat detection with snapping and "cut on every beat", music from musicalist.
+  * **look:** film curve, separate shadow/highlight tint, 15 grading presets, your own `.cube` luts, color matching
+between clips, vignette, grain, cinema bars.
+  * **titles & subtitles:** 8 text styles with in/out animations; automatic subtitles (local speech recognition,
+nothing is uploaded) in 4 styles incl. word-by-word highlight, editable in a list.
+  * **effects & automation:** green screen, blur/pixelate/black areas that follow objects or faces automatically,
+stabilisation, cut silence, split at scene changes, auto-vertical (9:16 crop follows faces/motion).
+  * **export:** presets for reels/stories/tiktok/shorts/youtube, custom size/fps/aspect, hdr (hlg 10-bit), gpu encoding
+(vaapi), target size in mb, cover image, a background export queue, full-screen preview with the reels safe zone.
 * **meme editor:** text on top/bottom, free text, pen, crop with ratios, rotate/flip, "cut out" (make a plain background transparent, no ai) and animated gifs as memes. save your own meme templates and open them with one click.
 * **gradients & ascii:** colour gradients (linear, radial, conic, mesh) with undo, your own saved looks, and "set as wallpaper" (awww, swww, gnome, kde, xfce, swaybg, feh). images as ascii art.
 * **compress images:** whole folders, quality or target size, webp/avif, file names by template (`{name}`, `{nr}`, `{datum}`), scale in percent; originals are never overwritten.
@@ -136,6 +155,9 @@ these functions depend on additional programs:
 | file check, meme editor, gradient & ascii | – | runs everywhere |
 | view pdf | poppler | installed via package |
 | video cut / export, thumbnails | `ffmpeg` | installed via package |
+| beats (video editor) | `aubio` | optional |
+| automatic subtitles | `faster-whisper` in its own venv | optional, see below – runs locally on the cpu (~half real time) |
+| face blur, tracking, auto-vertical | `opencv-contrib-python-headless` + the yunet face model | optional, same venv as subtitles |
 | copy to clipboard | `wl-clipboard` (wayland) | under x11 gtk uses xclip-like itself |
 | **screen recording** | `wf-recorder` (optional `wl-screenrec`: smooth, light on the compositor), `slurp` | **wlroots/hyprland/sway only** – not available under gnome/kde |
 | **system settings** (mouse/keyboard) | `hyprctl` | **hyprland only** – the rest (brightness/audio/radio) goes via `brightnessctl`/`wpctl`/`nmcli`, if available |
@@ -152,6 +174,19 @@ and simply remain inactive on other environments.
 **external tools:** ffmpeg, wl-clipboard, poppler-utils (pdftotext/pdfimages), qpdf
 
 **optional:** `tesseract` (+ language data, e.g. `tesseract-data-deu`) for text recognition (ocr) in scanned pdfs, `gtk4-layer-shell` for the mouse ring while recording. the installer offers both.
+
+**optional for the video editor** (speech recognition and image analysis live in their own python environment, nothing
+touches the system and nothing is uploaded):
+
+```sh
+python3 -m venv ~/.local/share/scourge-whisper/venv
+~/.local/share/scourge-whisper/venv/bin/pip install faster-whisper opencv-contrib-python-headless
+mkdir -p ~/.local/share/scourge-whisper/modelle
+curl -L -o ~/.local/share/scourge-whisper/modelle/face_detection_yunet_2023mar.onnx \
+  https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx
+```
+
+the speech model (`large-v3-turbo`, ~1.6 gb) downloads on the first "create subtitles".
 
 * **debian/ubuntu/mint:** `python3-gi python3-gi-cairo gir1.2-gtk-4.0 gir1.2-gst-plugins-base-1.0 gir1.2-poppler-0.18 gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav python3-pil python3-numpy python3-lxml ffmpeg wl-clipboard poppler-utils qpdf`
 * **fedora:** `python3-gobject python3-cairo gtk4 gstreamer1-plugins-base gstreamer1-plugins-good gstreamer1-plugin-libav poppler-glib python3-pillow python3-numpy python3-lxml wl-clipboard ffmpeg-free poppler-utils qpdf`

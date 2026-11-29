@@ -6,6 +6,11 @@ import colorsys, datetime, io, json, math, os, re, subprocess, sys
 if os.name == "nt":   # Windows/MSYS2: ffmpeg & Co. liegen neben python.exe – die Startmenü-Verknüpfung setzt kein PATH
     os.environ["PATH"] = os.path.dirname(sys.executable) + os.pathsep + os.environ.get("PATH", "")
 
+# Videos ohne OpenGL hochladen (GTK zeichnet trotzdem mit Vulkan): GTKs Video-Anbindung hielt einen eigenen
+# GL-Kontext, der nach Projektwechseln wegbrach („gdk_gl_context_make_current() failed“, danach Abbruch in
+# eglCreateImageKHR). Ohne GL keine Warnung, kein Absturz, gleiche CPU-Last (31 % vs. 32 % bei 720p).
+if "gl" not in os.environ.get("GDK_DISABLE", "").split(","):
+    os.environ["GDK_DISABLE"] = ",".join(x for x in (os.environ.get("GDK_DISABLE"), "gl") if x)
 import gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
@@ -997,8 +1002,9 @@ class Tab(Gtk.Box):
         if not _go and self._cutter_guard(lambda: self.open_cutter(path, _go=True), leaving=False):
             return self.pages.get("cutter")
         pg = self.open_page("cutter", lambda: CutterPage(self))
-        pg.load(path)
-        self.app_main.add_recent(path)
+        pg.load(path)                                   # path=None: leeres Projekt
+        if path:
+            self.app_main.add_recent(path)
         self.on_page_changed()
         return pg
 
@@ -1202,6 +1208,8 @@ class Tab(Gtk.Box):
             return False
 
     def load_path(self, path, keep_parents=False, force=False):
+        if path.lower().endswith(".scourge"):           # Schnitt-Projekt
+            return self.open_cutter(path)
         if not force and self.pdf_view.dirty:
             return self.app_main.confirm_unsaved([self], lambda: self.load_path(path, keep_parents, force=True))
         self._doc_token = getattr(self, "_doc_token", 0) + 1   # laufende Analyse eines alten Dokuments verwerfen
@@ -2014,6 +2022,7 @@ class Scourge(Gtk.Application):
         from recorder import RECORDER_CSS
         from studio import STUDIO_CSS
         from compress import COMPRESS_CSS
+        from cv import CV_CSS
         from memetpl import TPL_CSS
         from convert import CONVERT_CSS
         from player import PLAYER_CSS
@@ -2035,7 +2044,8 @@ class Scourge(Gtk.Application):
             from swipe import CSS as SWIPE_CSS
         except ImportError:
             SWIPE_CSS = ""
-        self.css.load_from_string(css + APP_CSS + EDITOR_CSS + meta.META_CSS + VIEWER_CSS + HOME_CSS + CUTTER_CSS + RECORDER_CSS + STUDIO_CSS + COMPRESS_CSS + TPL_CSS + CONVERT_CSS + PLAYER_CSS + glass.GLASS_CSS + chrome.CSS + CHROME_CSS + SUITE_CSS + DRAWER_CSS + PUBLISH_CSS + SWIPE_CSS)
+        self.css_text = APP_CSS + EDITOR_CSS + meta.META_CSS + VIEWER_CSS + HOME_CSS + CUTTER_CSS + glass.GLASS_CSS + chrome.CSS + CHROME_CSS + SUITE_CSS   # für „Größe der Bedienelemente“ im Schnitt
+        self.css.load_from_string(css + APP_CSS + EDITOR_CSS + meta.META_CSS + VIEWER_CSS + HOME_CSS + CUTTER_CSS + RECORDER_CSS + STUDIO_CSS + COMPRESS_CSS + CV_CSS + TPL_CSS + CONVERT_CSS + PLAYER_CSS + glass.GLASS_CSS + chrome.CSS + CHROME_CSS + SUITE_CSS + DRAWER_CSS + PUBLISH_CSS + SWIPE_CSS)
         for tab in self.tabs():
             if tab.image is not None:
                 tab.swatch.queue_draw()

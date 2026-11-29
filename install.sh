@@ -72,6 +72,8 @@ sed "s|@EXEC@|$BIN/scourge|g" "$SRC/scourge.desktop.in" | grep -v '^# \[' > "$AP
 sed "s|@EXEC@|$BIN/scourge-pdf|g" "$SRC/scourge-pdf.desktop.in" > "$APPS/scourge-pdf.desktop"
 cp -f "$APP_DIR/logo/scourge.svg" "$ICONS/scourge.svg"
 cp -f "$APP_DIR/logo/scourge-symbolic.svg" "$ICONS/scourge-symbolic.svg"
+mkdir -p "$HOME/.local/share/mime/packages" && cp -f "$SRC/scourge-mime.xml" "$HOME/.local/share/mime/packages/scourge.xml"   # .scourge-Projekte per Doppelklick
+command -v update-mime-database >/dev/null 2>&1 && update-mime-database "$HOME/.local/share/mime" >/dev/null 2>&1 || true
 refresh_desktop
 
 # ---------------------------------------------------------------- Schriftart
