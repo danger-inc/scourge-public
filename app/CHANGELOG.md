@@ -1,5 +1,14 @@
 # scourge – Änderungen
 
+## 2.52.0 (2026-11-29)
+- **Bild- und Tonspuren** (Videoschnitt): Bildspuren (V1, V2 …) liegen oben, Tonspuren (A1, A2 …) darunter. Zieht man ein Stück nach oben oder unten über den Rand hinaus, taucht dort eine neue Spur auf (auch mit Alt+↑/↓). Bis zu 20 Spuren; leere lassen sich per Rechtsklick entfernen. Ältere Projekte werden beim Öffnen umsortiert.
+- **Ton auf eigener Spur**: Der Ton eines Videos liegt gleich als eigener Block auf einer Tonspur, verknüpft mit dem Bild (verschieben, kürzen und teilen gemeinsam). Am Tonblock ziehen wechselt nur seine Tonspur, „Ton vom Bild trennen“ löst ihn.
+- Clips nach einer Lücke bleiben in der Vorschau nicht mehr stehen.
+- **Zeitleiste scrollt statt zu stauchen**: Maßstab und Spurhöhe bleiben gleich, wenn Clips oder Spuren dazukommen. Weiter herauszoomen möglich, Spurhöhe mit Strg+Umschalt+Mausrad.
+
+## 2.51.1 (2026-11-29)
+- **HDR-Export mit Grafikkarte** liefert wieder ein richtiges Bild statt grün-violettem Blockmüll.
+
 ## 2.51.0 (2026-11-29)
 - **Projekte speichern** (Videoschnitt): Strg+S legt den ganzen Schnitt als `.scourge`-Datei ab, „Öffnen“, Strg+O oder Ziehen ins Fenster holt ihn zurück. Sind Dateien verschoben, fragt Scourge nach dem Ordner.
 - **Klick auf eine Schnittkante** öffnet gleich die Übergänge – samt **Ton**: Einblenden, Ausblenden, Überblenden oder hart, unabhängig vom Bild.

@@ -182,12 +182,18 @@ def project_error(data):
                 return "Die Projektdatei ist beschädigt."
         for i in data["items"]:
             i["src"], i["lane"] = int(i["src"]), max(0, min(ct.MAX_LANES - 1, int(i["lane"])))
+            if "alane" in i:
+                i["alane"] = max(0, min(ct.MAX_LANES - 1, int(i["alane"])))
             for k in ("s", "e", "pos"):
                 i[k] = float(i[k])
             if not 0 <= i["src"] < len(data["sources"]) or not i["e"] > i["s"] >= 0 or i["pos"] < 0:
                 return "Die Projektdatei ist beschädigt."
             if i.get("cc"):                               # landet unformatiert im ffmpeg-Filter
                 i["cc"] = {k: [float(v) for v in i["cc"][k]] for k in ("g", "o")}
+        if data.get("tracks"):
+            data["tracks"] = [max(1, min(ct.MAX_LANES - 1, int(n))) for n in data["tracks"]]
+            if len(data["tracks"]) != 2:
+                return "Die Projektdatei ist beschädigt."
         for m in data.get("markers") or []:
             m["t"], m["id"], m["name"] = float(m["t"]), int(m["id"]), str(m.get("name", ""))
     except (KeyError, TypeError, ValueError):
@@ -385,11 +391,14 @@ class EditMixin:
                 for k in ct.ITEM_KEYS:
                     if k in i:
                         it[k] = i[k]
+        self.tracks = list(data.get("tracks") or [1, 1])
+        self.fix_lanes(compact=not data.get("tracks"))    # ältere Projekte: Bild und Ton auf eigene Spuren
         self._next_grp = max([i.get("grp", 0) for i in self.items] + [0]) + 1
         if data.get("grade"):
             self.set_look(ct.grade.look(data["grade"]))
         self.dirty = False
         self.afterload(False)
+        self.zoom_fit()
         token = self.load_token
         for c in self.sources:
             if not c.get("text"):
@@ -599,6 +608,9 @@ class EditMixin:
                     ("󰠲", "Form einfügen …", "", lambda: (self.seek(ts), self.insp_btns["edit"].set_active(True),
                                                           self.shape_expand())),
                     (ct.I["add"], "Medien hinzufügen …", "Strg+I", self.pick_add)]
+                used = self.used_lanes()
+                if any(l not in used for lo, hi in (self.zone(True), self.zone(False)) if hi - lo > 1 for l in range(lo, hi)):
+                    rows.append(("󰆴", "Leere Spuren entfernen", "", self.compact_lanes))
             rows += [None, (ct.I["fit"], "Alles zeigen", "Umschalt+Z", self.zoom_fit)]
             return self._menu(x, y, rows)
         if it is not self.sel and it["id"] not in self.picked:
@@ -653,9 +665,11 @@ class EditMixin:
             rows.append(("󰕪", "Gruppieren", "Strg+G", self.group_sel))
         if it.get("grp"):
             rows.append(("󰕫", "Gruppe lösen", "Strg+Umschalt+G", self.ungroup_sel))
-        if it["lane"] > 0:
+        lo, hi = self.zone(self.has_v(it))
+        more = self.lane_count() < ct.MAX_LANES
+        if it["lane"] > lo or more:
             rows.append(("󰁝", "Eine Spur höher", "Alt+↑", lambda: self.move_lane(-1)))
-        if it["lane"] < ct.MAX_LANES - 1:
+        if it["lane"] < hi - 1 or more:
             rows.append(("󰁅", "Eine Spur tiefer", "Alt+↓", lambda: self.move_lane(1)))
         rows += [None]
         if hv:
@@ -726,17 +740,13 @@ class EditMixin:
         self.after_edit()
 
     def detach_audio(self, iid):
-        """Ton als eigenes Stück auf eine freie Spur darunter; beide lassen sich danach einzeln bearbeiten."""
+        """Verknüpften Ton als eigenes Stück auf seiner Tonspur lösen; beide lassen sich danach einzeln bearbeiten."""
         it = self.by_id(iid)
         if not it or it.get("part") or not self.has_a(it) or not self.has_v(it):
             return
-        a, b = it["pos"], it["pos"] + self.length(it)
-        lane = next((l for l in range(it["lane"] + 1, ct.MAX_LANES)
-                     if not any(o["lane"] == l and o["pos"] < b - 1e-6 and o["pos"] + self.length(o) > a + 1e-6 for o in self.items)
-                     and not any(o["lane"] == l and self.has_v(o) for o in self.items)), None)
-        if lane is None:
-            return self.tab.notify("Keine Spur mehr frei für den Ton.")
+        self.fix_lanes()
         self.save_undo("Ton trennen")
+        lane = it.pop("alane")
         nt = self.new_item(it["src"], it["s"], it["e"], it["pos"], lane)
         nt["part"] = "a"
         for k in ("vol", "mute", "nr", "wind", "ain", "aout", "axf"):
@@ -770,6 +780,7 @@ class EditMixin:
                 if k in a:
                     v[k] = a[k]
             v.pop("part")
+            v["alane"] = a["lane"]
             self.items.remove(a)
             self.sel = v
         self.picked = set()
