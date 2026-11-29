@@ -194,6 +194,7 @@ def project_error(data):
             data["tracks"] = [max(1, min(ct.MAX_LANES - 1, int(n))) for n in data["tracks"]]
             if len(data["tracks"]) != 2:
                 return "Die Projektdatei ist beschädigt."
+        data["flags"] = ["".join(c for c in "msl" if c in str(f)) for f in data.get("flags") or []][:ct.MAX_LANES]
         for m in data.get("markers") or []:
             m["t"], m["id"], m["name"] = float(m["t"]), int(m["id"]), str(m.get("name", ""))
     except (KeyError, TypeError, ValueError):
@@ -392,6 +393,7 @@ class EditMixin:
                     if k in i:
                         it[k] = i[k]
         self.tracks = list(data.get("tracks") or [1, 1])
+        self.flags = list(data.get("flags") or []) if data.get("tracks") else []
         self.fix_lanes(compact=not data.get("tracks"))    # ältere Projekte: Bild und Ton auf eigene Spuren
         self._next_grp = max([i.get("grp", 0) for i in self.items] + [0]) + 1
         if data.get("grade"):
@@ -728,6 +730,8 @@ class EditMixin:
 
     def close_gap_at(self, t, lane):
         on = sorted((i for i in self.items if i["lane"] == lane), key=lambda i: i["pos"])
+        if any(self.locked(i) for i in on):
+            return self.tab.notify("Diese Spur ist gesperrt.")
         after = [i for i in on if i["pos"] > t]
         start = max([i["pos"] + self.length(i) for i in on if i["pos"] + self.length(i) <= t + 1e-6] + [0.0])
         if not after or after[0]["pos"] - start < 1e-3:

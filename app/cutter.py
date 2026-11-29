@@ -81,10 +81,12 @@ button.cut-go { font-size: 14px; padding: 8px; border-radius: 8px; background-co
 """
 RULER = 22
 GAP = 3                    # Abstand zwischen Spuren
+HEAD_W = 96                # Spurkopf: Name + drei Schalter
 LANE_H = 46                # Spurhöhe bei 100 % – fest, mehr Spuren werden gescrollt statt gestaucht
 MAX_LANES = 20             # Bild- und Tonspuren zusammen
 SPARE = 22                 # Platz unter der letzten Spur: dorthin gezogen entsteht eine neue
 NEW_LANE_PX = 8            # so weit über den Rand hinaus gezogen entsteht eine neue Spur
+EDGE_SCROLL = 24           # so nah am Rand scrollt die Zeitleiste beim Ziehen mit
 EDGE = 7                   # so nah (px) an einer Kante = Kante greifen
 SNAP_PX = 9                # magnetisch ab so vielen Pixeln
 MIN_LEN = 0.1
@@ -1249,7 +1251,9 @@ class CutterPage(cutedit.EditMixin, Gtk.Box):
         self.tab = tab
         self.sources = []       # [{path, dur, fps, has_video, has_audio, w, h, thumbs, wave, media, play}]
         self.items = []         # [{id, src, s, e, pos, lane}]  – Stücke auf der Zeitleiste
+        self._edge_id = None    # läuft, solange am Rand der Zeitleiste gezogen wird
         self._sought = {}       # Player → Zeitpunkt des letzten Sprungs
+        self.flags = ["", ""]   # je Spur: m = aus/stumm, s = solo, l = gesperrt
         self.tracks = [1, 1]    # Bildspuren (lane 0 = oberste), darunter Tonspuren
         self.path = None
         self.sel = None         # ausgewähltes Stück (dict) oder None
@@ -1570,9 +1574,9 @@ class CutterPage(cutedit.EditMixin, Gtk.Box):
             tiles.append(b)
         c.append(self.grid(tiles, cols=4))
         self.audio_btn = self.tile(I["vol"], "Ton behalten", lambda b: None, "Ton mit exportieren", toggle=True, active=True)
-        self.hw_btn = self.tile("󰢮", "Grafikkarte", lambda b: self.apply_project(),
+        self.hw_btn = self.tile("󰢮", "Grafikkarte", self._hw_toggled,
                                 "MP4 auf der Grafikkarte kodieren: deutlich schneller, Dateien etwas größer. "
-                                "Klappt es nicht, wird automatisch normal exportiert.", toggle=True,
+                                "Das Ergebnis wird geprüft; klappt es nicht, wird automatisch normal exportiert.", toggle=True,
                                 active=self.hw_default())
         self.hw_btn.set_sensitive(os.path.exists(VAAPI_DEV))
         c.append(self.grid([self.audio_btn, self.hw_btn], cols=2))
@@ -1725,9 +1729,19 @@ class CutterPage(cutedit.EditMixin, Gtk.Box):
         tl_ov = Gtk.Overlay(child=self.timeline)
         tl_ov.add_overlay(self.ph_layer)
         self.tl_scroll.set_child(tl_ov)
+        self.tl_scroll.get_child().set_scroll_to_focus(False)   # sonst springt die Ansicht bei jedem Klick/Menü an den Anfang
         self.tl_scroll.get_hadjustment().connect("changed", lambda *_: self.resize_timeline())
         for adj in (self.tl_scroll.get_hadjustment(), self.tl_scroll.get_vadjustment()):    # nur der sichtbare Teil wird gezeichnet
             adj.connect("value-changed", lambda *_: (self.timeline.queue_draw(), self.ph_layer.queue_draw()))
+        self.heads = Gtk.DrawingArea(content_width=HEAD_W, has_tooltip=True)
+        self.heads.set_draw_func(self.draw_heads)
+        self.heads.connect("query-tooltip", self.head_tooltip)
+        hclick = Gtk.GestureClick()
+        hclick.connect("pressed", lambda g, n, x, y: (lambda hit: hit and self.toggle_flag(*hit))(self.head_at(x, y)))
+        self.heads.add_controller(hclick)
+        self.timeline.connect("resize", lambda *_: self.heads.queue_draw())
+        self.tl_scroll.get_vadjustment().connect("value-changed", lambda *_: self.heads.queue_draw())
+        tl_frame.append(self.heads)
         tl_frame.append(self.tl_scroll)
         self.tl_frame = tl_frame
         self.grid_root.attach(tl_frame, 0, 3, 2, 1)
@@ -2561,8 +2575,7 @@ class CutterPage(cutedit.EditMixin, Gtk.Box):
         if not os.path.exists(WHISPER_PY):
             return self.tab.notify("Spracherkennung fehlt – siehe Hinweis unter „Untertitel“.")
         snap = self.snapshot()
-        snap.items = [i for i in snap.items if snap.sources[i["src"]]["has_video"] and snap.has_a(i)
-                      and not i.get("mute")]
+        snap.items = [i for i in snap.items if snap.sources[i["src"]]["has_video"] and snap.heard(i)]
         if not snap.items:
             return self.tab.notify("In den Videos ist kein Ton zum Erkennen.")
         snap.proj = dict(snap.proj, loud="off", duck=0, level=False)
@@ -2807,7 +2820,7 @@ class CutterPage(cutedit.EditMixin, Gtk.Box):
         if f < 1:
             for it in self.items:
                 c = self.sources[it["src"]]
-                if c["has_video"] and self.has_a(it) and not it.get("mute") and it["pos"] <= T < it["pos"] + self.length(it):
+                if c["has_video"] and self.heard(it) and it["pos"] <= T < it["pos"] + self.length(it):
                     M = (c.get("ton") or {}).get("M") or []
                     k = int((it["s"] + T - it["pos"]) * 10)
                     if 0 <= k < len(M) and max(M[max(0, k - 2):k + 3]) > -40:
@@ -4140,7 +4153,7 @@ class CutterPage(cutedit.EditMixin, Gtk.Box):
         W, H = self.picture.get_width(), self.picture.get_height()
         T = self.playhead
         vids = sorted((i for i in self.items if i["pos"] <= T < i["pos"] + self.length(i)
-                       and self.has_v(i)), key=lambda i: i["lane"])
+                       and self.shown(i) and not self.locked(i)), key=lambda i: i["lane"])
         for it in vids:
             c = self.sources[it["src"]]
             cx, cy, cw, ch, *_ = layer_geom(c["w"] / c["h"] if c.get("h") else 16 / 9, tf_at(it, T), W, H, self.proj["fill"])
@@ -4609,7 +4622,7 @@ class CutterPage(cutedit.EditMixin, Gtk.Box):
         self.stop()
         self.shutdown()
         self.load_token += 1
-        self.tracks = [1, 1]
+        self.tracks, self.flags = [1, 1], ["", ""]
         self.sources, self.items, self.sel, self.undo_stack, self.redo_stack = [], [], None, [], []
         self.markers, self.picked, self.mark_sel = [], set(), None
         self.project_file = None
@@ -4639,16 +4652,19 @@ class CutterPage(cutedit.EditMixin, Gtk.Box):
         fresh = fresh or not self.items
         if not fresh:
             self.save_undo("Clips hinzufügen")
+        new = []
         for c in added:
             self.sources.append(c)
             si = len(self.sources) - 1
             self.setup_play(c, self.load_token)          # Musik → Opus (GStreamer-MP3-Absturz), 4K/HDR → Proxy
-            self.place_source(si)
+            new.append(self.place_source(si))
         if fresh:
             self.recalc()                     # ein frisch geöffnetes Video ist noch keine Änderung
         else:
             self.mark_dirty()
         self.afterload(fresh)
+        if not fresh:
+            self.show_item(next((i for i in new if self.has_v(i)), new[0]))
         token = self.load_token
         for c in added:
             threading.Thread(target=self.make_strips, args=(c, token), daemon=True).start()
@@ -4658,7 +4674,7 @@ class CutterPage(cutedit.EditMixin, Gtk.Box):
         c = self.sources[si]
         if c.get("img") and c.get("alpha") and self.items:
             pos = self.playhead if self.playhead < self.dur - 0.1 else 0.0
-            if any(i["lane"] == 0 and i["pos"] < pos + IMG_LEN and i["pos"] + self.length(i) > pos for i in self.items):
+            if self.lane_locked(0) or any(i["lane"] == 0 and i["pos"] < pos + IMG_LEN and i["pos"] + self.length(i) > pos for i in self.items):
                 self.insert_lane(0, True)                    # alles eine Spur tiefer, Sticker ganz oben
             it = self.new_item(si, 0.0, IMG_LEN, pos, 0)
             it["tf"] = {"scale": 0.35, "fit": "fit"}
@@ -4730,7 +4746,7 @@ class CutterPage(cutedit.EditMixin, Gtk.Box):
         self.save_undo(label)
         si = self.text_source(spec)
         pos = self.playhead if self.playhead < self.dur - 0.1 else 0.0
-        if any(i["lane"] == 0 and i["pos"] < pos + 4 and i["pos"] + self.length(i) > pos for i in self.items):
+        if self.lane_locked(0) or any(i["lane"] == 0 and i["pos"] < pos + 4 and i["pos"] + self.length(i) > pos for i in self.items):
             self.insert_lane(0, True)
         it = self.new_item(si, 0.0, 4.0, pos, 0)
         it["pos"] = self.free_pos(it)
@@ -4738,6 +4754,7 @@ class CutterPage(cutedit.EditMixin, Gtk.Box):
         self.sel = it
         self.mark_dirty()
         self.after_edit()
+        self.show_item(it)
         self.insp_btns["clip"].set_active(True)
         return it
 
@@ -4932,7 +4949,13 @@ class CutterPage(cutedit.EditMixin, Gtk.Box):
             c = self.sources[i["src"]]
             if self.has_v(i) and not c.get("img") and tf_identity(i):
                 tot[i["lane"]] = tot.get(i["lane"], 0) + self.length(i)
-        return max(tot, key=tot.get) if tot else 0
+        lane = max(tot, key=tot.get) if tot else 0
+        if self.lane_locked(lane):                       # gesperrt: auf die unterste freie Bildspur, sonst eine neue
+            lane = next((l for l in reversed(range(self.tracks[0])) if not self.lane_locked(l)), None)
+            if lane is None:
+                self.insert_lane(0, True)
+                lane = 0
+        return lane
 
     def new_item(self, src, s, e, pos, lane):
         it = {"id": self._next_id, "src": src, "s": s, "e": e, "pos": pos, "lane": lane}
@@ -4962,7 +4985,7 @@ class CutterPage(cutedit.EditMixin, Gtk.Box):
             a, b = it["pos"], it["pos"] + self.length(it)
             lo, hi = self.zone(False)
             want = it.get("alane", lo)
-            lane = next((l for l in [want] + list(range(lo, hi)) if lo <= l < hi and not any(
+            lane = next((l for l in [want] + [l for l in range(lo, hi) if not self.lane_locked(l)] if lo <= l < hi and not any(
                 a < y - 1e-6 and b > x + 1e-6 for x, y in busy.get(l, ()))), None)
             if lane is None:
                 lane = hi if self.insert_lane(hi, False) else lo
@@ -4973,7 +4996,7 @@ class CutterPage(cutedit.EditMixin, Gtk.Box):
         self.fix_lanes()
         nv, na = self.tracks
         used = self.used_lanes()
-        lane = next((l for l in range(nv, nv + na) if l not in used), None)
+        lane = next((l for l in range(nv, nv + na) if l not in used and not self.lane_locked(l)), None)
         if lane is None:
             lane = nv + na if self.insert_lane(nv + na, False) else nv
         return lane
@@ -4991,6 +5014,7 @@ class CutterPage(cutedit.EditMixin, Gtk.Box):
             for k in ("lane", "alane"):
                 if i.get(k, -1) >= at:
                     i[k] += 1
+        self.flags.insert(at, "")
         self.tracks[0 if video else 1] += 1
         return True
 
@@ -5003,6 +5027,7 @@ class CutterPage(cutedit.EditMixin, Gtk.Box):
             for k in ("lane", "alane"):
                 if i.get(k, -1) > at:
                     i[k] -= 1
+        del self.flags[at]
         self.tracks[kind] -= 1
 
     def shift_lanes(self, it, group, d, extra=None):
@@ -5031,6 +5056,9 @@ class CutterPage(cutedit.EditMixin, Gtk.Box):
             rows = [sorted({i["lane"] for i in self.items if self.has_v(i) == v}) for v in (True, False)]
             rows[1] = sorted(set(rows[1]) | {l for l in map(self.alane, self.items) if l is not None and l >= nv})
             self.tracks = [max(1, len(r)) for r in rows]
+            old = self.flags + [""] * MAX_LANES
+            self.flags = [old[l] for l in rows[0]] or [""]
+            self.flags += [old[l] for l in rows[1]] or [""]
             for i in self.items:
                 al = i.pop("alane", None)
                 if al in rows[1]:
@@ -5038,7 +5066,40 @@ class CutterPage(cutedit.EditMixin, Gtk.Box):
                 i["lane"] = rows[0].index(i["lane"]) if self.has_v(i) else self.tracks[0] + rows[1].index(i["lane"])
         top = max([i["lane"] for i in self.items] + [l for l in map(self.alane, self.items) if l is not None], default=0)
         self.tracks[1] = max(self.tracks[1], top + 1 - self.tracks[0])
+        self.flags = (self.flags + [""] * self.lane_count())[:self.lane_count()]
         self.place_linked()
+
+    def lane_off(self, lane):
+        """Spur ausgeblendet bzw. stumm: selbst aus oder eine andere derselben Art ist solo."""
+        lo, hi = self.zone(lane < self.tracks[0])
+        f = lambda l: self.flags[l] if l < len(self.flags) else ""
+        return "m" in f(lane) or (any("s" in f(l) for l in range(lo, hi)) and "s" not in f(lane))
+
+    def shown(self, it):
+        return self.has_v(it) and not self.lane_off(it["lane"])
+
+    def heard(self, it):
+        al = self.alane(it)
+        return self.has_a(it) and not it.get("mute") and not self.lane_off(it["lane"] if al is None else al)
+
+    def lane_locked(self, lane):
+        return lane is not None and lane < len(self.flags) and "l" in self.flags[lane]
+
+    def locked(self, it):
+        return self.lane_locked(it["lane"]) or self.lane_locked(self.alane(it))
+
+    def toggle_flag(self, lane, key):
+        f = self.flags[lane]
+        self.flags[lane] = f.replace(key, "") if key in f else f + key
+        self.picked = {i["id"] for i in self.items if i["id"] in self.picked and not self.locked(i)}
+        if self.sel and self.locked(self.sel):
+            self.sel = None
+        self.mark_dirty(undoable=False)
+        self.cur_src = None                              # Bild neu zusammensetzen
+        self._stage_key = None
+        self.sync_players(self.playhead)
+        self.picture.queue_draw()
+        self.refresh_list()
 
     def lane_name(self, lane):
         nv = self.tracks[0]
@@ -5404,7 +5465,7 @@ class CutterPage(cutedit.EditMixin, Gtk.Box):
                                      "vp9a": c.get("vp9a")} for i, c in enumerate(self.sources)
                             if c.get("derived") or c.get("freeze") or c.get("text")},
                 "items": [{k: i[k] for k in ("src", "s", "e", "pos", "lane") + ITEM_KEYS if k in i} for i in self.items],
-                "tracks": self.tracks, "markers": self.markers, "cover": self.cover_t, "subs": self.subs,
+                "tracks": self.tracks, "flags": self.flags, "markers": self.markers, "cover": self.cover_t, "subs": self.subs,
                 "playhead": self.playhead, "grade": self.grade, "proj": self.proj, "saved": time.time()}
 
     def save_draft(self, quiet=False):
@@ -5538,7 +5599,7 @@ class CutterPage(cutedit.EditMixin, Gtk.Box):
     def item_at(self, t, lane=None):
         """Stück an der Zeit t (auf der Spur lane, sonst das oberste)."""
         hits = [i for i in self.items if i["pos"] <= t < i["pos"] + self.length(i)
-                and (lane is None or i["lane"] == lane)]
+                and (lane is None or i["lane"] == lane) and not self.locked(i)]
         return min(hits, key=lambda i: i["lane"]) if hits else None
 
     def mark_dirty(self, undoable=True):
@@ -5671,8 +5732,8 @@ class CutterPage(cutedit.EditMixin, Gtk.Box):
             dout = lk["out"][1] if lk.get("out") else 0.0
             ln = self.length(it)
             apre, apost, awin = audio_fx(it, links, alinks, ln)
-            img = self.has_v(it) and it["pos"] - din / 2 <= T < it["pos"] + ln + dout / 2
-            snd = self.has_a(it) and it["pos"] - apre <= T < it["pos"] + ln + apost
+            img = self.shown(it) and it["pos"] - din / 2 <= T < it["pos"] + ln + dout / 2
+            snd = self.heard(it) and it["pos"] - apre <= T < it["pos"] + ln + apost
             if img or snd:
                 if img:
                     seen.add(it["id"])
@@ -5809,7 +5870,7 @@ class CutterPage(cutedit.EditMixin, Gtk.Box):
 
     # ================= Bearbeiten =================
     def _state(self):
-        return {"items": [dict(i) for i in self.items], "tracks": list(self.tracks), "markers": [dict(m) for m in self.markers],
+        return {"items": [dict(i) for i in self.items], "tracks": list(self.tracks), "flags": list(self.flags), "markers": [dict(m) for m in self.markers],
                 "subs": json.loads(json.dumps(self.subs))}
 
     def save_undo(self, label="Bearbeiten"):
@@ -5825,10 +5886,11 @@ class CutterPage(cutedit.EditMixin, Gtk.Box):
     def _restore(self, state):
         sid = self.sel["id"] if self.sel else None
         self.items, self.markers, self.tracks = state["items"], state["markers"], list(state["tracks"])
+        self.flags = list(state["flags"])
         if "subs" in state:
             self.subs = state["subs"]
             GLib.idle_add(lambda: (self.refresh_subs(), False)[-1])
-        self.sel = next((i for i in self.items if i["id"] == sid), None)
+        self.sel = next((i for i in self.items if i["id"] == sid and not self.locked(i)), None)
         self.picked = set()
         if self.sel:
             self.mark_sel = None
@@ -5912,12 +5974,17 @@ class CutterPage(cutedit.EditMixin, Gtk.Box):
                 it[k] = c[k]
         lo, hi = self.zone(self.has_v(it))
         it["lane"] = max(lo, min(hi - 1, it["lane"]))
+        if self.lane_locked(it["lane"]):                 # gesperrte Spur: auf eine neue daneben
+            at = 0 if lo == 0 else hi
+            if self.insert_lane(at, lo == 0):
+                it["lane"] = at
         if it.get("txt"):
             self.sync_text_sources()                  # kopierter Text bekommt ein eigenes Bild
         it["pos"] = self.free_pos(it)
         self.sel = it
         self.mark_dirty()
         self.after_edit()
+        self.show_item(it)
 
     def duplicate(self):
         it = self.sel
@@ -5945,7 +6012,7 @@ class CutterPage(cutedit.EditMixin, Gtk.Box):
             return
         self.stop()
         self.save_undo("Von vorne")
-        self.items, self.sel, self.tracks = [], None, [1, 1]
+        self.items, self.sel, self.tracks, self.flags = [], None, [1, 1], ["", ""]
         for si, c in enumerate(self.sources):
             if c["has_video"]:
                 self.new_item(si, 0.0, IMG_LEN if c.get("img") else c["dur"], self.lane_end(0), 0)
@@ -5986,7 +6053,7 @@ class CutterPage(cutedit.EditMixin, Gtk.Box):
                 self.tab.notify("Erst ein Video laden.")
             return None
         targets = [self.sel] if self.sel and self.sel["pos"] < t < self.sel["pos"] + self.length(self.sel) else \
-            [i for i in self.items if i["pos"] < t < i["pos"] + self.length(i)]
+            [i for i in self.items if i["pos"] < t < i["pos"] + self.length(i) and not self.locked(i)]
         targets = [i for i in targets if i["pos"] + 0.05 < t < i["pos"] + self.length(i) - 0.05]
         if not targets:
             if announce:
@@ -6018,6 +6085,8 @@ class CutterPage(cutedit.EditMixin, Gtk.Box):
                 return self.close_gap()
             return self.tab.notify("Erst ein Stück anklicken.")
         gone = self.members(it)
+        if any(self.locked(o) for o in gone):
+            return self.tab.notify("Ein Stück der Gruppe liegt auf einer gesperrten Spur.")
         if len(gone) >= len(self.items):
             return self.tab.notify("Mindestens ein Stück muss bleiben.")
         self.stop()
@@ -6042,6 +6111,8 @@ class CutterPage(cutedit.EditMixin, Gtk.Box):
         """Ohne Auswahl: die Lücke unter dem Abspielkopf (oberste Spur mit Lücke) schließen."""
         T = self.playhead
         for lane in range(self.lane_count()):
+            if self.lane_locked(lane) or any(self.locked(i) for i in self.items if i["lane"] == lane):
+                continue
             on = sorted((i for i in self.items if i["lane"] == lane), key=lambda i: i["pos"])
             if any(i["pos"] <= T < i["pos"] + self.length(i) for i in on):
                 continue
@@ -6172,8 +6243,7 @@ class CutterPage(cutedit.EditMixin, Gtk.Box):
         self.dirty = True
         if key == "mute":
             self._vol_it = None
-        self.cur_src = None
-        self.sync_players(self.playhead, force=True)
+        self.sync_players(self.playhead)                      # nur die Lautstärke: kein Sprung im Video
         self.timeline.queue_draw()
 
     def _sync_clip_ui(self):
@@ -6205,6 +6275,7 @@ class CutterPage(cutedit.EditMixin, Gtk.Box):
                                   + ("\nTipp: Stücke nach oben oder unten ziehen – neue Spuren entstehen von selbst"
                                      if 0 < n < 3 and lanes < 3 else ""))
         self.timeline.queue_draw()
+        self.heads.queue_draw()
 
     def set_tool(self, key):
         self.tool = key
@@ -6214,10 +6285,52 @@ class CutterPage(cutedit.EditMixin, Gtk.Box):
 
     # ================= Zeitleiste =================
     def resize_timeline(self):
+        self.heads.queue_draw()
         w = max(200, self.tl_scroll.get_width() - 4)
         self.timeline.set_content_width(int(w * self.zoom))
         self.timeline.set_content_height(max(self.tl_h - 14, self.content_h()))
         self.timeline.queue_draw()
+
+    def _tl_w(self):
+        """Breite der Zeitleiste – sofort nach einer Änderung, nicht erst nach dem nächsten Layout."""
+        return max(self.timeline.get_content_width(), int(self.tl_scroll.get_hadjustment().get_page_size()))
+
+    def _scroll_edge(self):
+        """Beim Ziehen am linken/rechten Rand weiterscrollen; rechts wächst die Zeitleiste mit."""
+        d = self._drag
+        ha = self.tl_scroll.get_hadjustment()
+        page = ha.get_page_size()
+        over = 0
+        if d and "vx" in d:
+            over = min(0, d["vx"] - EDGE_SCROLL) or max(0, d["vx"] - page + EDGE_SCROLL)
+        if not over or (over < 0 and ha.get_value() <= 0):
+            self._edge_id = None
+            return False
+        new = ha.get_value() + max(-40, min(40, over * 0.6))
+        if d["mode"] == "move" and new + page > ha.get_upper() and self.span < self._fit_span() * 4:
+            view = self.span / self.zoom
+            self.span += view * 0.1
+            self.zoom = self.span / view
+            self.resize_timeline()
+            ha.set_upper(max(ha.get_upper(), self.timeline.get_content_width()))
+        ha.set_value(max(0.0, min(new, ha.get_upper() - page)))
+        self.drag_to(d["vx"] + ha.get_value(), d["vy"] + self._vy())
+        return True
+
+    def show_item(self, it):
+        """Ansicht zu einem Stück rollen, falls es nicht zu sehen ist."""
+        self.resize_timeline()
+        ha, va = self.tl_scroll.get_hadjustment(), self.tl_scroll.get_vadjustment()
+        ha.set_upper(max(ha.get_upper(), self._tl_w()))  # sofort, sonst klemmt der Wert am alten Ende
+        va.set_upper(max(va.get_upper(), self.timeline.get_content_height()))
+        xa, xb, page = self.x_of(it["pos"]), self.x_of(it["pos"] + self.length(it)), ha.get_page_size()
+        if xa < ha.get_value() or (xb > ha.get_value() + page and xa > ha.get_value() + page * 0.5):
+            ha.set_value(max(0.0, min(xa - page * 0.15, ha.get_upper() - page)))
+        y = self.lane_y(it["lane"])
+        if y - RULER < va.get_value():
+            va.set_value(y - RULER)
+        elif y + self.lane_h() > va.get_value() + va.get_page_size():
+            va.set_value(y + self.lane_h() - va.get_page_size())
 
     def _view_w(self):
         return max(200, self.tl_scroll.get_width() - 4)
@@ -6291,11 +6404,11 @@ class CutterPage(cutedit.EditMixin, Gtk.Box):
         return self.tl_scroll.get_vadjustment().get_value()
 
     def x_of(self, t):
-        w = self.timeline.get_width()
+        w = self._tl_w()
         return 8 + (w - 16) * (t / self.span if self.span else 0)
 
     def t_of(self, x):
-        w = self.timeline.get_width()
+        w = self._tl_w()
         return max(0.0, x - 8) / max(1, w - 16) * self.span
 
     def keep_playhead_visible(self, force=False):
@@ -6339,15 +6452,23 @@ class CutterPage(cutedit.EditMixin, Gtk.Box):
             self.draw_item(cr, it, lh, acc)
             if self.alane(it) is not None:
                 self.draw_item(cr, it, lh, acc, linked=True)
-        cr.set_font_size(9)
-        for lane in range(self.lane_count()):           # Spurname, bleibt beim Scrollen links stehen
-            y = self.lane_y(lane) + lh - 13
-            cr.set_source_rgba(0, 0, 0, 0.6)
-            cr.rectangle(vis0 + x0, y, 20, 12)
-            cr.fill()
-            cr.set_source_rgba(1, 1, 1, 0.8)
-            cr.move_to(vis0 + x0 + 3, y + 9)
-            cr.show_text(self.lane_name(lane))
+        for lane in range(self.lane_count()):           # ausgeschaltete Spuren abgedunkelt, gesperrte schraffiert
+            y = self.lane_y(lane)
+            if self.lane_off(lane):
+                cr.set_source_rgba(0, 0, 0, 0.55)
+                cr.rectangle(vis0, y, vis1 - vis0, lh)
+                cr.fill()
+            if self.lane_locked(lane):
+                cr.save()
+                cr.rectangle(vis0, y, vis1 - vis0, lh)
+                cr.clip()
+                cr.set_source_rgba(0, 0, 0, 0.4)
+                cr.set_line_width(3)
+                for x in range(int(vis0 // 14) * 14 - int(lh) - 14, int(vis1) + 14, 14):
+                    cr.move_to(x, y + lh)
+                    cr.line_to(x + lh, y)
+                cr.stroke()
+                cr.restore()
         if self._hover_edge:                            # Kante unter dem Zeiger: anklickbar für Übergänge
             it = next((i for i in self.items if i["id"] == self._hover_edge[0]), None)
             if it:
@@ -6424,6 +6545,57 @@ class CutterPage(cutedit.EditMixin, Gtk.Box):
             cr.rectangle(guide - 0.5, RULER - 4, 1, h - RULER + 4)
             cr.fill()
         cr.restore()
+
+    HEAD_BTNS = (("m", 28), ("s", 50), ("l", 72))        # Schalter und ihr x im Spurkopf
+
+    def head_at(self, x, y):
+        """(Spur, Schalter) unter dem Zeiger im Spurkopf oder None."""
+        lane = int((y + self._vy() - RULER) // (self.lane_h() + GAP))
+        key = next((k for k, bx in self.HEAD_BTNS if bx <= x < bx + 22), None)
+        return (lane, key) if y >= RULER and 0 <= lane < self.lane_count() and key and self.items else None
+
+    def head_tooltip(self, w, x, y, kb, tip):
+        hit = self.head_at(x, y)
+        if not hit:
+            return False
+        video = hit[0] < self.tracks[0]
+        tip.set_text({"m": "Spur ausblenden" if video else "Spur stumm", "l": "Spur sperren",
+                      "s": "Nur diese Bildspur zeigen" if video else "Nur diese Tonspur hören (solo)"}[hit[1]])
+        return True
+
+    def draw_heads(self, area, cr, w, h):
+        from gi.repository import Pango, PangoCairo
+        acc = getattr(self, "_acc", None) or self.accent()
+        lay = PangoCairo.create_layout(cr)
+        cr.rectangle(0, RULER, w, h - RULER)
+        cr.clip()
+        lh = self.lane_h()
+
+        def text(t, x, cy, px, rgba):
+            f = self.get_pango_context().get_font_description().copy()
+            f.set_absolute_size(px * Pango.SCALE)
+            lay.set_font_description(f)
+            lay.set_text(t, -1)
+            tw, th = lay.get_pixel_size()
+            cr.set_source_rgba(*rgba)
+            cr.move_to(x - tw / 2, cy - th / 2)
+            PangoCairo.show_layout(cr, lay)
+        for lane in range(self.lane_count() if self.items else 0):
+            y = self.lane_y(lane) - self._vy()
+            cy, f, video = y + lh / 2, self.flags[lane] if lane < len(self.flags) else "", lane < self.tracks[0]
+            cr.set_source_rgba(1, 1, 1, 0.05)
+            cr.rectangle(0, y, w - 4, lh)
+            cr.fill()
+            text(self.lane_name(lane), 14, cy, 11, (1, 1, 1, 0.45 if self.lane_off(lane) else 0.9))
+            icons = {"m": ("󰈉" if "m" in f else "󰈈") if video else (I["mute"] if "m" in f else I["vol"]), "s": "S",
+                     "l": "󰌾" if "l" in f else "󰌿"}
+            for k, bx in self.HEAD_BTNS:
+                on = k in f
+                if on:
+                    cr.set_source_rgba(*acc, 0.9)
+                    cr.rectangle(bx + 1, cy - 9, 20, 18)
+                    cr.fill()
+                text(icons[k], bx + 11, cy, 12, (0, 0, 0, 0.9) if on else (1, 1, 1, 0.5))
 
     def draw_playhead(self, area, cr, w, h):
         acc = getattr(self, "_acc", None) or self.accent()
@@ -6623,12 +6795,12 @@ class CutterPage(cutedit.EditMixin, Gtk.Box):
         t = self.t_of(x)
         lane = self.lane_at(y)
         for it in self.items:
-            if lane in (it["lane"], self.alane(it)) and it["pos"] - EDGE / max(1e-6, self._px_s()) <= t <= it["pos"] + self.length(it) + EDGE / max(1e-6, self._px_s()):
+            if lane in (it["lane"], self.alane(it)) and not self.locked(it) and it["pos"] - EDGE / max(1e-6, self._px_s()) <= t <= it["pos"] + self.length(it) + EDGE / max(1e-6, self._px_s()):
                 return it
         return None
 
     def _px_s(self):
-        return (self.timeline.get_width() - 16) / self.span
+        return (self._tl_w() - 16) / self.span
 
     def snap_targets(self, skip):
         pts = [0.0, self.playhead] + [m["t"] for m in self.markers] + self.beat_times()
@@ -6719,6 +6891,9 @@ class CutterPage(cutedit.EditMixin, Gtk.Box):
             self.seek(t)
             self.refresh_list()
             return
+        if any(self.locked(o) for o in self.members(it)):
+            self.tab.notify("Ein Stück der Gruppe liegt auf einer gesperrten Spur.")
+            return
         if self._shift_click:                           # Umschalt+Klick: Mehrfachauswahl umschalten
             self._shift_click = False
             if self.sel is None:
@@ -6745,18 +6920,28 @@ class CutterPage(cutedit.EditMixin, Gtk.Box):
             return
         ok, sx, sy = g.get_start_point()
         x, y = sx + dx, sy + dy
+        d["vx"], d["vy"] = x - self.tl_scroll.get_hadjustment().get_value(), y - self._vy()
+        if abs(dx) > 2 or abs(dy) > 2:
+            d["pulled"] = True
+            if not self._edge_id:
+                self._edge_id = GLib.timeout_add(40, self._scroll_edge)
+        self.drag_to(x, y)
+
+    def drag_to(self, x, y):
+        """Ziehen: Zeiger steht bei x, y (Zeitleisten-Koordinaten)."""
+        d = self._drag
         if d["mode"] == "seek":
             t, self._snap_x = self.snap_mouse(self.t_of(x))
             return self.seek(t)
         if d["mode"] == "marker":
             m = self.cur_marker()
-            if m and (d["moved"] or abs(dx) > 2):
+            if m and (d["moved"] or d.get("pulled")):
                 d["moved"] = True
                 m["t"], self._snap_x = self.snap_mouse(min(self.t_of(x), self.span), skip_marker=m["id"], playhead=True)
                 self.timeline.queue_draw()
             return
         it, o = d["it"], d["orig"]
-        if abs(dx) > 2 or abs(dy) > 2:
+        if d.get("pulled"):
             d["moved"] = True
         if not d["moved"]:
             return
@@ -6839,6 +7024,11 @@ class CutterPage(cutedit.EditMixin, Gtk.Box):
             if d["mode"] in ("trimr", "triml"):          # Kante nur angeklickt: Übergänge/Blenden dafür zeigen
                 self.edge_popover(it["id"], "r" if d["mode"] == "trimr" else "l")
             return
+        if d["mode"] == "move" and any(self.lane_locked(o["alane"] if o is it and d["linked"] else o["lane"])
+                                       for o in self.items if o is it or o["id"] in d["group"]):
+            self._restore(d["undo"])
+            self.tab.notify("Diese Spur ist gesperrt.")
+            return self.after_edit()
         if d["group"] and d["mode"] == "move":
             ids = set(d["group"]) | {it["id"]}
             if any(self._clashes(o, ids) for o in self.items if o["id"] in ids):
@@ -7078,6 +7268,9 @@ class CutterPage(cutedit.EditMixin, Gtk.Box):
         if not self.sel:
             self.tab.notify("Erst ein Stück anklicken.")
             return None
+        if any(self.locked(o) for o in self.members(self.sel)):
+            self.tab.notify("Ein Stück der Gruppe liegt auf einer gesperrten Spur.")
+            return None
         self.stop()
         return self.sel
 
@@ -7210,6 +7403,7 @@ class CutterPage(cutedit.EditMixin, Gtk.Box):
         self.tl_scroll.set_size_request(-1, self.tl_h)
         self.timeline.set_content_height(max(self.tl_h - 14, self.content_h()))
         self.timeline.queue_draw()
+        self.heads.queue_draw()
 
     def _resize_end(self, *_):
         self._apply_resize()
@@ -7266,7 +7460,7 @@ class CutterPage(cutedit.EditMixin, Gtk.Box):
             links = self.links()
             for it in items:
                 c = self.sources[it["src"]]
-                if not self.has_v(it):
+                if not self.shown(it):
                     continue
                 ln = self.length(it)
                 conv = ("," + TONEMAP) if c.get("hdr") and not hdr else ("," + TO_HLG) if hdr and not c.get("hdr") else ""
@@ -7339,7 +7533,7 @@ class CutterPage(cutedit.EditMixin, Gtk.Box):
             alinks, xlinks = self.links(), self.alinks()
             for k, it in enumerate(items):
                 c = self.sources[it["src"]]
-                if not self.has_a(it) or it.get("mute"):
+                if not self.heard(it):
                     continue
                 vol = f",volume={it['vol']:.3f}" if abs(it.get("vol", 1.0) - 1.0) > 0.005 else ""
                 pre, post, wins = audio_fx(it, alinks, xlinks, self.length(it))
@@ -7391,8 +7585,8 @@ class CutterPage(cutedit.EditMixin, Gtk.Box):
                          f"[g2][p]paletteuse=dither=sierra2_4a[vo]")
             return ["-filter_complex", ";".join(parts), "-map", "[vo]", "-t", f"{total:.3f}", "-loop", "0"], total
         hw = hw and fmt_i == 0
-        up = (",format=" + ("p010" if hdr else "nv12") + ",hwupload") if hw else ""
-        parts.append(f"{vlabel}null{up}[vo]")
+        parts.append(f"{vlabel}split[vm][vr];[vm]format={'p010' if hdr else 'nv12'},hwupload[vo];"     # [ref]: siehe _encode
+                     f"[vr]select='not(mod(n,{ref_step(total, fps)}))',{REF_VF}[ref]" if hw else f"{vlabel}null[vo]")
         args = (["-init_hw_device", f"vaapi=va:{VAAPI_DEV}", "-filter_hw_device", "va"] if hw else []) + \
                ["-filter_complex", ";".join(parts), "-map", "[vo]"]
         if audio and labels:
@@ -7436,6 +7630,12 @@ class CutterPage(cutedit.EditMixin, Gtk.Box):
             return os.path.exists(VAAPI_DEV) and settings_menu.get("cutter_vaapi", True) is not False
         except Exception:
             return os.path.exists(VAAPI_DEV)
+
+    def _hw_toggled(self, btn):
+        if hasattr(self, "hw_btn"):                          # nicht beim Aufbau
+            import settings_menu
+            settings_menu.put("cutter_vaapi", btn.get_active())
+        self.apply_project()
 
     def use_hw(self):
         return hasattr(self, "hw_btn") and self.hw_btn.get_active() and self.hw_btn.get_sensitive() and self.fmt_i == 0
@@ -7517,6 +7717,7 @@ class CutterPage(cutedit.EditMixin, Gtk.Box):
                      for c in self.sources]
         j.proj, j.grade = dict(self.proj), dict(self.grade)
         j.dur, j.fps, j.has_video, j.has_audio = self.dur, self.fps, self.has_video, self.has_audio
+        j.tracks, j.flags = list(self.tracks), list(self.flags)
         j.audio = self.audio_btn.get_active()
         j.subs = json.loads(json.dumps(self.subs))
         return j
@@ -7572,6 +7773,7 @@ class CutterPage(cutedit.EditMixin, Gtk.Box):
                 self.queue_buttons(j, r["btns"])
         if EXPORTS.hw_broken and self.hw_btn.get_active():
             self.hw_btn.set_active(False)
+            EXPORTS.hw_broken = False                        # danach darf man sie wieder einschalten
         self.q_card.set_visible(bool(jobs))
         self.q_clear.set_visible(any(j.state in ("done", "fail", "cancel") for j in jobs))
         run = next((j for j in jobs if j.state == "run"), None)
@@ -7633,6 +7835,8 @@ class ExportSnap:
     full_frame = CutterPage.full_frame
     has_v, has_a, alinks = CutterPage.has_v, CutterPage.has_a, CutterPage.alinks
     fx_chain = CutterPage.fx_chain
+    zone, alane, lane_off = CutterPage.zone, CutterPage.alane, CutterPage.lane_off
+    shown, heard = CutterPage.shown, CutterPage.heard
 
     def keep_audio(self):
         return self.audio
@@ -7727,6 +7931,7 @@ class ExportQueue:
                 j.proc.kill()
                 try:
                     os.unlink(self._tmp(j))
+                    os.unlink(self._ref(j))
                 except OSError:
                     pass
 
@@ -7753,6 +7958,9 @@ class ExportQueue:
         args, total = snap.build_cmd(job.out, job.fmt_i, hw, kbit)
         inputs = ffmpeg_inputs(snap.sources)
         cmd = ["ffmpeg", "-y", "-v", "error", "-nostats", "-progress", "pipe:1"] + inputs + args + [self._tmp(job)]
+        if hw:                                               # kleine Vergleichsbilder aus derselben Kette, ohne Grafikkarte
+            job.ref_step = ref_step(total, snap.out_fps())
+            cmd += ["-map", "[ref]", "-t", f"{total:.3f}", "-fps_mode", "passthrough", "-f", "rawvideo", self._ref(job)]
         t0 = time.monotonic()
         job.frac = 0.0
         p = job.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -7770,12 +7978,40 @@ class ExportQueue:
         err = p.stderr.read()
         return p.wait() == 0 and not job.cancelled, err
 
+    @staticmethod
+    def _ref(j):
+        return j.out + ".part.ref"
+
+    def _hw_clean(self, job, tmp):
+        """Sieht der Grafikkarten-Export aus wie die Vergleichsbilder? ffmpeg meldet Bildmüll nicht als Fehler."""
+        import numpy as np
+        ref = np.fromfile(self._ref(job), np.uint8)
+        size = REF_W * REF_H * 3
+        n, bad, fps = len(ref) // size, 0, job.snap.out_fps()
+        for k in range(n):
+            r = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{max(0.0, (k * job.ref_step - 0.5) / fps):.4f}", "-i", tmp,
+                                "-frames:v", "1", "-vf", REF_VF, "-f", "rawvideo", "-"], capture_output=True)
+            img = np.frombuffer(r.stdout, np.uint8)
+            if len(img) != size or np.mean((img.astype(float) - ref[k * size:(k + 1) * size]) ** 2) > 255 ** 2 / 10 ** 1.5:
+                bad += 1                                     # unter 15 dB: heil sind es > 30, Müll um 5
+        return n > 0 and bad * 4 < n
+
     def _run(self, job):
+        try:
+            self._export(job)
+        finally:
+            if os.path.exists(self._ref(job)):
+                os.unlink(self._ref(job))
+
+    def _export(self, job):
         tmp, out = self._tmp(job), job.out
         hw, kbit, note = job.hw, job.kbit, ""
         ok, err = self._encode(job, hw, kbit)
         if not ok and hw and not job.cancelled:             # Grafikkarte klappt nicht → normal und merken
-            note = "Grafikkarte ging nicht, normal exportiert"
+            note, hw = "Grafikkarte ging nicht, normal exportiert", False     # z. B. Größe nicht unterstützt: nur dieser Export
+            ok, err = self._encode(job, hw, kbit)
+        elif ok and hw and not job.cancelled and not self._hw_clean(job, tmp):
+            note = "Grafikkarte lieferte kein sauberes Bild, normal exportiert"
             hw, self.hw_broken = False, True
             try:
                 import settings_menu
@@ -7830,6 +8066,14 @@ class ExportQueue:
                 app.send_notification(f"export-{id(job)}", note)
             return False
         GLib.idle_add(show)
+
+
+REF_N, REF_W, REF_H = 12, 96, 96        # Vergleichsbilder für den Grafikkarten-Export
+REF_VF = f"scale={REF_W}:{REF_H}:flags=area,format=yuv444p"
+
+
+def ref_step(total, fps):
+    return max(1, int(total * fps / REF_N))
 
 
 EXPORTS = ExportQueue()

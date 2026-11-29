@@ -13,6 +13,8 @@
 
 <p align="center"><img src="docs/scourge.png" width="860" alt="scourge screenshot"></p>
 
+<p align="center"><img src="docs/scourge-schnitt.png" width="860" alt="video editor with video and audio tracks"></p>
+
 <p align="center"><!-- gh-note --><sub>tip: the glass button (󰃝, top right) makes the window see-through, like the terminal – needs a compositor with blur, e.g. hyprland.</sub></p>
 
 inspect files (metadata/exif), edit pdfs, record screen,

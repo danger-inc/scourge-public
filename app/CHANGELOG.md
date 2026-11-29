@@ -1,5 +1,11 @@
 # scourge – Änderungen
 
+## 2.53.0 (2026-11-29)
+- **Spurknöpfe** (Videoschnitt): Jede Spur lässt sich links ausblenden bzw. stummschalten, solo stellen und sperren.
+- **Grafikkarten-Export prüft sich selbst**: Ist das Bild kaputt, wird automatisch normal exportiert. Kann die Grafikkarte eine Größe nicht (z. B. Hochkant-4K), gilt das nur für diesen Export.
+- Beim Ziehen an den Rand scrollt die Zeitleiste mit, nach dem Einfügen springt sie zum neuen Clip.
+- Die Zeitleiste springt beim Stummschalten und Anklicken nicht mehr an den Anfang.
+
 ## 2.52.0 (2026-11-29)
 - **Bild- und Tonspuren** (Videoschnitt): Bildspuren (V1, V2 …) liegen oben, Tonspuren (A1, A2 …) darunter. Zieht man ein Stück nach oben oder unten über den Rand hinaus, taucht dort eine neue Spur auf (auch mit Alt+↑/↓). Bis zu 20 Spuren; leere lassen sich per Rechtsklick entfernen. Ältere Projekte werden beim Öffnen umsortiert.
 - **Ton auf eigener Spur**: Der Ton eines Videos liegt gleich als eigener Block auf einer Tonspur, verknüpft mit dem Bild (verschieben, kürzen und teilen gemeinsam). Am Tonblock ziehen wechselt nur seine Tonspur, „Ton vom Bild trennen“ löst ihn.
